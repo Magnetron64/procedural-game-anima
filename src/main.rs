@@ -127,17 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // println!("{:?}", index_count);
 
         let index_buffer = index_upload(&mut device, Indices::new(chunk.indices.clone()))?;
-        let mut vertex_buffer = upload_to_storage(
-            &mut device,
-            GpuData::new(
-                chunk
-                    .vertices
-                    .iter()
-                    .filter(|v| v.pos.is_some())
-                    .map(|v| v.pos.unwrap())
-                    .collect::<Vec<[f32; 4]>>(),
-            ),
-        )?;
+        let mut vertex_buffer = upload_to_storage(&mut device, GpuData::new(chunk.vertices))?;
 
         gpu_models.push(GpuModel::new(vertex_buffer, index_buffer, index_count));
     }

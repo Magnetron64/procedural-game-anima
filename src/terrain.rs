@@ -8,8 +8,9 @@ use fastrand::f32;
 use noiselib::{perlin::perlin_noise_2d, simplex::simplex_noise_2d, uniform::UniformRandomGen};
 use sdl3::libc::rand;
 
+const CHUNK_SIZE: i32 = 16;
+
 #[derive(Clone)]
-//TODO add a neighbouring chunk test
 pub struct Terrain {
     pub chunks: Vec<Chunk>,
     pub seed: u32,
@@ -24,32 +25,13 @@ impl Terrain {
     }
 
     pub fn update_all(&mut self) {
-        let neighbours_base: Vec<Vector3<i32>> = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(-1, 0, 0),
-            Vector3::new(0, 1, 0),
-            Vector3::new(0, -1, 0),
-            Vector3::new(0, 0, 1),
-            Vector3::new(0, 0, -1),
-            Vector3::new(1, 1, 1),
-            Vector3::new(1, 1, -1),
-            Vector3::new(1, -1, 1),
-            Vector3::new(1, -1, -1),
-            Vector3::new(-1, 1, 1),
-            Vector3::new(-1, 1, -1),
-            Vector3::new(-1, -1, 1),
-            Vector3::new(-1, -1, -1),
-            Vector3::new(1, 0, 1),
-            Vector3::new(-1, 0, 1),
-            Vector3::new(1, 0, -1),
-            Vector3::new(-1, 0, -1),
-        ];
-
+        let neighbours_base = &get_base_neighbour_offsets();
+        let quads_base = &get_quad_layout_offsets();
         for i in 0..self.chunks.len() {
-            let mut adjacent_voxels: Vec<Voxel> = vec![];
+            let mut neighbouring_chunks: Vec<Chunk> = vec![];
 
             let chunk = &self.chunks[i];
-            for base in &neighbours_base {
+            for base in neighbours_base {
                 let seek_chunk = chunk.pos + (base * chunk.size as i32);
                 let ni = self.chunks.binary_search_by(|s| {
                     s.pos
@@ -58,95 +40,74 @@ impl Terrain {
                         .then(s.pos.y.cmp(&seek_chunk.y).then(s.pos.z.cmp(&seek_chunk.z)))
                 });
                 if ni.is_ok() && ni.ok().is_some() {
-                    let neighbouring_chunk = &self.chunks[ni.ok().unwrap()];
-
-                    for voxel_base in &neighbours_base {
-                        for voxel in &chunk.voxels {
-                            if voxel.pos.is_some() {
-                                let pos = Vector3::new(
-                                    voxel.pos.unwrap()[0] as i32,
-                                    voxel.pos.unwrap()[1] as i32,
-                                    voxel.pos.unwrap()[2] as i32,
-                                );
-                                if pos.x as i32 % chunk.size as i32 == 0
-                                    || pos.y as i32 % chunk.size as i32 == 0
-                                    || pos.z as i32 % chunk.size as i32 == 0
-                                {
-                                    println!("{:?}", pos);
-                                    let seek_voxel = pos + voxel_base;
-
-                                    let adjacent_voxel =
-                                        neighbouring_chunk.voxels.binary_search_by(|s| {
-                                            if s.pos.is_some() {
-                                                let pos_s = Vector3::new(
-                                                    s.pos.unwrap()[0] as i32,
-                                                    s.pos.unwrap()[1] as i32,
-                                                    s.pos.unwrap()[2] as i32,
-                                                );
-
-                                                pos_s.x.cmp(&seek_voxel.x).then(
-                                                    pos_s
-                                                        .y
-                                                        .cmp(&seek_voxel.y)
-                                                        .then(pos_s.z.cmp(&seek_voxel.z)),
-                                                )
-                                            } else {
-                                                return Ordering::Less;
-                                            }
-                                        });
-
-                                    if adjacent_voxel.is_ok() && adjacent_voxel.ok().is_some() {
-                                        adjacent_voxels.push(
-                                            neighbouring_chunk.voxels[adjacent_voxel.ok().unwrap()]
-                                                .clone(),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let neighbouring_chunk = self.chunks[ni.ok().unwrap()].clone();
+                    neighbouring_chunks.push(neighbouring_chunk);
                 }
             }
 
             // println!("{:?}", adjacent_voxels);
+            let chunk = &mut self.chunks[i];
 
-            self.update_chunk(i, &adjacent_voxels);
+            chunk.update_rendering(neighbouring_chunks, neighbours_base, quads_base);
         }
     }
     pub fn generate(&mut self) {
-        let terrain_size = 2;
-        let size = 16;
+        let terrain_size = 4;
+        let size = CHUNK_SIZE;
         for x in 0..=terrain_size {
             for y in 0..=terrain_size {
                 for z in 0..=terrain_size {
-                    self.generate_chunk(Vector3::new(x * size, y * size, z * size), size);
+                    let mut chunk = Chunk::new(size, Vector3::new(x * size, y * size, z * size));
+                    chunk.generate(self.seed);
+                    self.chunks.push(chunk);
                 }
             }
         }
         self.update_all();
     }
+}
+#[derive(Clone)]
+//WARNING allocating neighbours to every chunks causes out of memory. Store neighbours as indexes into global/parent array ?
+pub struct Chunk {
+    size: i32,
+    pos: Vector3<i32>,
+    voxels: Vec<Voxel>,
+    // neighbours: Vec<Chunk>,
+    pub vertices: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+}
 
-    pub fn generate_chunk(&mut self, chunk_pos: Vector3<i32>, size: i32) {
-        let mut rng = UniformRandomGen::new(self.seed);
+impl Chunk {
+    pub fn new(size: i32, chunk_pos: Vector3<i32>) -> Self {
+        Self {
+            size,
+            pos: chunk_pos,
+            voxels: vec![],
+            // neighbours: vec![],
+            vertices: vec![],
+            indices: vec![],
+        }
+    }
+
+    pub fn generate(&mut self, seed: u32) {
+        let mut rng = UniformRandomGen::new(seed);
         let d = 0.1;
-        let mut full_grid = vec![];
         let x_offset = (5000.0);
         let z_offset = (5000.0);
-        //TODO all of the above as arguments !
-        for x in 0..=size {
-            for y in 0..=size {
-                for z in 0..=size {
-                    if (y as f32 + chunk_pos.y as f32)
-                        <= (size as f32
+        for x in 0..=self.size {
+            for y in 0..=self.size {
+                for z in 0..=self.size {
+                    if (y as f32 + self.pos.y as f32)
+                        <= (self.size as f32
                             * perlin_noise_2d(
                                 &mut rng,
-                                ((x as f32 + chunk_pos.x as f32) * 0.008) - x_offset,
-                                ((z as f32 + chunk_pos.z as f32) * 0.008) - z_offset,
-                                self.seed,
+                                ((x as f32 + self.pos.x as f32) * 0.008) - x_offset,
+                                ((z as f32 + self.pos.z as f32) * 0.008) - z_offset,
+                                seed,
                             )
                             * 8.0)
                     {
-                        let c_pos = Vector3::new(x, y, z) + chunk_pos;
+                        let c_pos = Vector3::new(x, y, z) + self.pos;
 
                         let pos = c_pos.cast().unwrap()
                             + Vector3::new(
@@ -157,53 +118,29 @@ impl Terrain {
 
                         let voxel = Voxel::new(Some(pos), c_pos, None, 1);
 
-                        full_grid.push(voxel);
+                        self.voxels.push(voxel);
                     }
                 }
             }
         }
-
-        self.chunks
-            .push(Chunk::new(size as u32, chunk_pos, full_grid));
     }
 
-    pub fn update_chunk(&mut self, index: usize, adjacent: &Vec<Voxel>) {
-        let neighbours_base = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(-1, 0, 0),
-            Vector3::new(0, 1, 0),
-            Vector3::new(0, -1, 0),
-            Vector3::new(0, 0, 1),
-            Vector3::new(0, 0, -1),
-            Vector3::new(1, 1, 1),
-            Vector3::new(1, 1, -1),
-            Vector3::new(1, -1, 1),
-            Vector3::new(1, -1, -1),
-            Vector3::new(-1, 1, 1),
-            Vector3::new(-1, 1, -1),
-            Vector3::new(-1, -1, 1),
-            Vector3::new(-1, -1, -1),
-            Vector3::new(1, 0, 1),
-            Vector3::new(-1, 0, 1),
-            Vector3::new(1, 0, -1),
-            Vector3::new(-1, 0, -1),
-        ];
+    pub fn update_rendering(
+        &mut self,
+        neighbours: Vec<Chunk>,
+        neighbours_base: &Vec<Vector3<i32>>,
+        quads_base: &Vec<Vec<Vector3<i32>>>,
+    ) {
         let mut surface = vec![];
 
-        let voxels = &self.chunks[index].voxels;
+        let voxels = &self.voxels;
 
-        let mut combined_voxels = vec![];
-
-        combined_voxels.extend(voxels);
-        combined_voxels.extend(adjacent);
-
-        //TODO include, the edge voxels of neighbouring chunks !!!
         for i in 0..voxels.len() {
             let current_voxel = &voxels[i];
             let mut neighbours = vec![];
-            for neighbour in &neighbours_base {
+            for neighbour in neighbours_base {
                 let val = &(current_voxel.voxel_pos + neighbour);
-                if combined_voxels
+                if voxels
                     .binary_search_by(|s| {
                         s.voxel_pos
                             .x
@@ -228,156 +165,50 @@ impl Terrain {
             }
         }
 
-        // let surface_size = surface.len() as u32 - 1;
-        // println!("surface: {:?}", surface_size);
+        let mut culled_voxels: Vec<_> = vec![];
+        let mut extension_voxels: Vec<_> = vec![];
 
-        //East +x, West -x, South z, North -z, Up y, Down -y
-        let neighbours_quad_east_up = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, 1, 0),
-            Vector3::new(0, 1, 0),
-        ];
-        let neighbours_quad_south_up = vec![
-            Vector3::new(0, 0, 1),
-            Vector3::new(0, 1, 1),
-            Vector3::new(0, 1, 0),
-        ];
-        let neighbours_quad_up = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, 0, 1),
-            Vector3::new(0, 0, 1),
-        ];
+        for neighbouring_chunk in &neighbours {
+            for voxel_base in neighbours_base {
+                for voxel in &self.voxels {
+                    if voxel.voxel_pos.x as i32 % self.size as i32 == 0
+                        || voxel.voxel_pos.y as i32 % self.size as i32 == 0
+                        || voxel.voxel_pos.z as i32 % self.size as i32 == 0
+                    {
+                        // println!("{:?}", pos);
+                        let seek_voxel = voxel.voxel_pos + voxel_base;
 
-        // X/Z plane rotations
-        let neighbours_quad_north_up = vec![
-            Vector3::new(0, 0, -1),
-            Vector3::new(0, 1, -1),
-            Vector3::new(0, 1, 0),
-        ];
-        let neighbours_quad_east_down = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, -1, 0),
-            Vector3::new(0, -1, 0),
-        ];
-        let neighbours_quad_west_up = vec![
-            Vector3::new(-1, 0, 0),
-            Vector3::new(-1, 1, 0),
-            Vector3::new(0, 1, 0),
-        ];
-        let neighbours_quad_south_down = vec![
-            Vector3::new(0, 0, 1),
-            Vector3::new(0, -1, 1),
-            Vector3::new(0, -1, 0),
-        ];
+                        let adjacent_voxel = neighbouring_chunk.voxels.binary_search_by(|s| {
+                            s.voxel_pos.x.cmp(&seek_voxel.x).then(
+                                s.voxel_pos
+                                    .y
+                                    .cmp(&seek_voxel.y)
+                                    .then(s.voxel_pos.z.cmp(&seek_voxel.z)),
+                            )
+                        });
+                        let neighbour_voxel = self.voxels.binary_search_by(|s| {
+                            s.voxel_pos.x.cmp(&seek_voxel.x).then(
+                                s.voxel_pos
+                                    .y
+                                    .cmp(&seek_voxel.y)
+                                    .then(s.voxel_pos.z.cmp(&seek_voxel.z)),
+                            )
+                        });
 
-        // Slant patterns (all 12 unique rotations)
-        let neighbours_quad_slant = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(0, 1, 1),
-        ];
-        let neighbours_quad_slant_opp = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, -1, 1),
-            Vector3::new(0, -1, 1),
-        ];
-        let neighbours_quad_slant_rot = vec![
-            Vector3::new(1, 1, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(0, 0, 1),
-        ];
-        let neighbours_quad_slant_rot_opp = vec![
-            Vector3::new(1, -1, 0),
-            Vector3::new(1, -1, 1),
-            Vector3::new(0, 0, 1),
-        ];
-        let neighbours_quad_slant_corner = vec![
-            Vector3::new(1, 1, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(0, 1, 1),
-        ];
-        let neighbours_quad_slant_corner_opp = vec![
-            Vector3::new(1, -1, 0),
-            Vector3::new(1, -1, -1),
-            Vector3::new(0, -1, -1),
-        ];
-        let neighbours_quad_slant_xz = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(-1, 1, 1),
-        ];
-        let neighbours_quad_slant_xz_opp = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, -1, -1),
-            Vector3::new(-1, -1, -1),
-        ];
+                        if adjacent_voxel.is_ok() && adjacent_voxel.ok().is_some() {
+                            extension_voxels.push(
+                                neighbouring_chunk.voxels[adjacent_voxel.ok().unwrap()].clone(),
+                            );
+                            culled_voxels.push(voxel.voxel_pos);
+                        }
+                    }
+                }
+            }
+        }
 
-        // Bump/corner patterns (8 unique rotations)
-        let neighbours_quad_bump_corner_inward = vec![
-            Vector3::new(1, 1, 0),
-            Vector3::new(1, 0, 1),
-            Vector3::new(0, 1, 1),
-        ];
-        let neighbours_quad_bump_corner = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(0, 0, 1),
-        ];
-        let neighbours_quad_bump_corner_yz = vec![
-            Vector3::new(0, 1, 0),
-            Vector3::new(1, 1, 1),
-            Vector3::new(1, 0, 1),
-        ];
-        let neighbours_quad_bump_corner_xy_opp = vec![
-            Vector3::new(1, 0, 0),
-            Vector3::new(-1, 1, 0),
-            Vector3::new(-1, 0, 1),
-        ];
-        let neighbours_quad_bump_corner_neg = vec![
-            Vector3::new(-1, 0, 0),
-            Vector3::new(-1, -1, -1),
-            Vector3::new(0, 0, -1),
-        ];
-        let neighbours_quad_bump_corner_yneg = vec![
-            Vector3::new(0, -1, 0),
-            Vector3::new(1, -1, -1),
-            Vector3::new(1, 0, -1),
-        ];
-        let neighbours_quad_bump_corner_zneg = vec![
-            Vector3::new(0, 0, -1),
-            Vector3::new(0, 1, -1),
-            Vector3::new(1, 1, 0),
-        ];
-        let neighbours_quad_bump_corner_full_neg = vec![
-            Vector3::new(-1, -1, 0),
-            Vector3::new(-1, 0, -1),
-            Vector3::new(0, -1, -1),
-        ];
-        let neighbour_quads = vec![
-            neighbours_quad_east_up,
-            neighbours_quad_south_up,
-            neighbours_quad_up,
-            neighbours_quad_slant,
-            neighbours_quad_slant_rot,
-            neighbours_quad_slant_opp,
-            neighbours_quad_slant_rot_opp,
-            neighbours_quad_slant_corner,
-            neighbours_quad_north_up,
-            neighbours_quad_east_down,
-            neighbours_quad_west_up,
-            neighbours_quad_south_down,
-            neighbours_quad_slant_corner_opp,
-            neighbours_quad_slant_xz,
-            neighbours_quad_slant_xz_opp,
-            neighbours_quad_bump_corner_inward,
-            neighbours_quad_bump_corner,
-            neighbours_quad_bump_corner_yz,
-            neighbours_quad_bump_corner_xy_opp,
-            neighbours_quad_bump_corner_neg,
-            neighbours_quad_bump_corner_yneg,
-            neighbours_quad_bump_corner_zneg,
-            neighbours_quad_bump_corner_full_neg,
-        ];
+        surface.retain(|s| !culled_voxels.contains(&s.voxel_pos));
+
+        // surface.extend(extension_voxels);
 
         let mut surface_map: HashMap<Vector3<i32>, _> = HashMap::new();
 
@@ -388,27 +219,24 @@ impl Terrain {
         let mut processed = vec![];
 
         if !surface.is_empty() {
-            self.make_quad(
-                &surface,
-                &neighbour_quads,
-                &surface_map,
-                &mut processed,
-                0,
-                index,
+            self.make_quads_recursive(&surface, &quads_base, &surface_map, &mut processed, 0);
+            self.vertices.extend(
+                surface
+                    .iter()
+                    .filter(|v| v.pos.is_some())
+                    .map(|v| v.pos.unwrap())
+                    .collect::<Vec<[f32; 4]>>(),
             );
-
-            self.chunks[index].vertices.extend(surface);
         }
     }
 
-    pub fn make_quad(
+    pub fn make_quads_recursive(
         &mut self,
         surface: &Vec<Voxel>,
         neighbour_quads: &Vec<Vec<Vector3<i32>>>,
         surface_map: &HashMap<Vector3<i32>, (u32, Option<Vector3<f32>>)>,
         processed: &mut Vec<usize>,
         i: usize,
-        index: usize,
     ) {
         let current_pos = surface[i].voxel_pos;
         let current_normal = surface[i].normal;
@@ -445,59 +273,37 @@ impl Terrain {
                 let cross_v_g = v.cross(g);
 
                 if i01_n.dot(cross_u_v.cast().unwrap()) > 0.0 {
-                    self.chunks[index].indices.push(i as u32);
-                    self.chunks[index].indices.push(neighbours[0].0);
-                    self.chunks[index].indices.push(neighbours[1].0);
+                    self.indices.push(i as u32);
+                    self.indices.push(neighbours[0].0);
+                    self.indices.push(neighbours[1].0);
                 } else {
-                    self.chunks[index].indices.push(neighbours[1].0);
-                    self.chunks[index].indices.push(neighbours[0].0);
-                    self.chunks[index].indices.push(i as u32);
+                    self.indices.push(neighbours[1].0);
+                    self.indices.push(neighbours[0].0);
+                    self.indices.push(i as u32);
                 }
 
                 if i12_n.dot(cross_v_g.cast().unwrap()) > 0.0 {
-                    self.chunks[index].indices.push(i as u32);
-                    self.chunks[index].indices.push(neighbours[1].0);
-                    self.chunks[index].indices.push(neighbours[2].0);
+                    self.indices.push(i as u32);
+                    self.indices.push(neighbours[1].0);
+                    self.indices.push(neighbours[2].0);
                 } else {
-                    self.chunks[index].indices.push(neighbours[2].0);
-                    self.chunks[index].indices.push(neighbours[1].0);
-                    self.chunks[index].indices.push(i as u32);
+                    self.indices.push(neighbours[2].0);
+                    self.indices.push(neighbours[1].0);
+                    self.indices.push(i as u32);
                 }
 
                 for neighbour in neighbours {
                     if !processed.contains(&(neighbour.0 as usize)) {
-                        self.make_quad(
+                        self.make_quads_recursive(
                             surface,
                             &neighbour_quads,
                             surface_map,
                             processed,
                             neighbour.0 as usize,
-                            index,
                         );
                     }
                 }
             }
-        }
-    }
-}
-#[derive(Clone)]
-
-pub struct Chunk {
-    size: u32,
-    pos: Vector3<i32>,
-    voxels: Vec<Voxel>,
-    pub vertices: Vec<Voxel>,
-    pub indices: Vec<u32>,
-}
-
-impl Chunk {
-    pub fn new(size: u32, chunk_pos: Vector3<i32>, voxels: Vec<Voxel>) -> Self {
-        Self {
-            size,
-            pos: chunk_pos,
-            voxels,
-            vertices: vec![],
-            indices: vec![],
         }
     }
 }
@@ -508,6 +314,7 @@ pub struct Voxel {
     pub material: u32,
     pub voxel_pos: Vector3<i32>,
     pub normal: Option<Vector3<f32>>,
+    // pub neighbours: Vec<Voxel>,
 }
 
 impl Voxel {
@@ -526,6 +333,7 @@ impl Voxel {
             material,
             voxel_pos,
             normal,
+            // neighbours: vec![],
         }
     }
 
@@ -535,6 +343,183 @@ impl Voxel {
             material: self.material,
             voxel_pos: self.voxel_pos,
             normal: Some(normal),
+            // neighbours: vec![],
         }
     }
+}
+
+pub fn get_base_neighbour_offsets() -> Vec<Vector3<i32>> {
+    let neighbours_base: Vec<Vector3<i32>> = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(-1, 0, 0),
+        Vector3::new(0, 1, 0),
+        Vector3::new(0, -1, 0),
+        Vector3::new(0, 0, 1),
+        Vector3::new(0, 0, -1),
+        Vector3::new(1, 1, 1),
+        Vector3::new(1, 1, -1),
+        Vector3::new(1, -1, 1),
+        Vector3::new(1, -1, -1),
+        Vector3::new(-1, 1, 1),
+        Vector3::new(-1, 1, -1),
+        Vector3::new(-1, -1, 1),
+        Vector3::new(-1, -1, -1),
+        Vector3::new(1, 0, 1),
+        Vector3::new(-1, 0, 1),
+        Vector3::new(1, 0, -1),
+        Vector3::new(-1, 0, -1),
+    ];
+    neighbours_base
+}
+
+pub fn get_quad_layout_offsets() -> Vec<Vec<Vector3<i32>>> {
+    //East +x, West -x, South z, North -z, Up y, Down -y
+    let neighbours_quad_east_up = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, 1, 0),
+        Vector3::new(0, 1, 0),
+    ];
+    let neighbours_quad_south_up = vec![
+        Vector3::new(0, 0, 1),
+        Vector3::new(0, 1, 1),
+        Vector3::new(0, 1, 0),
+    ];
+    let neighbours_quad_up = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, 0, 1),
+        Vector3::new(0, 0, 1),
+    ];
+
+    // X/Z plane rotations
+    let neighbours_quad_north_up = vec![
+        Vector3::new(0, 0, -1),
+        Vector3::new(0, 1, -1),
+        Vector3::new(0, 1, 0),
+    ];
+    let neighbours_quad_east_down = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, -1, 0),
+        Vector3::new(0, -1, 0),
+    ];
+    let neighbours_quad_west_up = vec![
+        Vector3::new(-1, 0, 0),
+        Vector3::new(-1, 1, 0),
+        Vector3::new(0, 1, 0),
+    ];
+    let neighbours_quad_south_down = vec![
+        Vector3::new(0, 0, 1),
+        Vector3::new(0, -1, 1),
+        Vector3::new(0, -1, 0),
+    ];
+
+    // Slant patterns (all 12 unique rotations)
+    let neighbours_quad_slant = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(0, 1, 1),
+    ];
+    let neighbours_quad_slant_opp = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, -1, 1),
+        Vector3::new(0, -1, 1),
+    ];
+    let neighbours_quad_slant_rot = vec![
+        Vector3::new(1, 1, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(0, 0, 1),
+    ];
+    let neighbours_quad_slant_rot_opp = vec![
+        Vector3::new(1, -1, 0),
+        Vector3::new(1, -1, 1),
+        Vector3::new(0, 0, 1),
+    ];
+    let neighbours_quad_slant_corner = vec![
+        Vector3::new(1, 1, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(0, 1, 1),
+    ];
+    let neighbours_quad_slant_corner_opp = vec![
+        Vector3::new(1, -1, 0),
+        Vector3::new(1, -1, -1),
+        Vector3::new(0, -1, -1),
+    ];
+    let neighbours_quad_slant_xz = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(-1, 1, 1),
+    ];
+    let neighbours_quad_slant_xz_opp = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, -1, -1),
+        Vector3::new(-1, -1, -1),
+    ];
+
+    // Bump/corner patterns (8 unique rotations)
+    let neighbours_quad_bump_corner_inward = vec![
+        Vector3::new(1, 1, 0),
+        Vector3::new(1, 0, 1),
+        Vector3::new(0, 1, 1),
+    ];
+    let neighbours_quad_bump_corner = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(0, 0, 1),
+    ];
+    let neighbours_quad_bump_corner_yz = vec![
+        Vector3::new(0, 1, 0),
+        Vector3::new(1, 1, 1),
+        Vector3::new(1, 0, 1),
+    ];
+    let neighbours_quad_bump_corner_xy_opp = vec![
+        Vector3::new(1, 0, 0),
+        Vector3::new(-1, 1, 0),
+        Vector3::new(-1, 0, 1),
+    ];
+    let neighbours_quad_bump_corner_neg = vec![
+        Vector3::new(-1, 0, 0),
+        Vector3::new(-1, -1, -1),
+        Vector3::new(0, 0, -1),
+    ];
+    let neighbours_quad_bump_corner_yneg = vec![
+        Vector3::new(0, -1, 0),
+        Vector3::new(1, -1, -1),
+        Vector3::new(1, 0, -1),
+    ];
+    let neighbours_quad_bump_corner_zneg = vec![
+        Vector3::new(0, 0, -1),
+        Vector3::new(0, 1, -1),
+        Vector3::new(1, 1, 0),
+    ];
+    let neighbours_quad_bump_corner_full_neg = vec![
+        Vector3::new(-1, -1, 0),
+        Vector3::new(-1, 0, -1),
+        Vector3::new(0, -1, -1),
+    ];
+    let neighbour_quads = vec![
+        neighbours_quad_east_up,
+        neighbours_quad_south_up,
+        neighbours_quad_up,
+        neighbours_quad_slant,
+        neighbours_quad_slant_rot,
+        neighbours_quad_slant_opp,
+        neighbours_quad_slant_rot_opp,
+        neighbours_quad_slant_corner,
+        neighbours_quad_north_up,
+        neighbours_quad_east_down,
+        neighbours_quad_west_up,
+        neighbours_quad_south_down,
+        neighbours_quad_slant_corner_opp,
+        neighbours_quad_slant_xz,
+        neighbours_quad_slant_xz_opp,
+        neighbours_quad_bump_corner_inward,
+        neighbours_quad_bump_corner,
+        neighbours_quad_bump_corner_yz,
+        neighbours_quad_bump_corner_xy_opp,
+        neighbours_quad_bump_corner_neg,
+        neighbours_quad_bump_corner_yneg,
+        neighbours_quad_bump_corner_zneg,
+        neighbours_quad_bump_corner_full_neg,
+    ];
+
+    neighbour_quads
 }
