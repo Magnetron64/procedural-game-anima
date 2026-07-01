@@ -32,7 +32,7 @@ impl Terrain {
 
             let chunk = &self.chunks[i];
             for base in neighbours_base {
-                let seek_chunk = chunk.pos + (base * chunk.size as i32);
+                let seek_chunk = chunk.pos + (base * (chunk.size) as i32);
                 let ni = self.chunks.binary_search_by(|s| {
                     s.pos
                         .x
@@ -52,21 +52,23 @@ impl Terrain {
         }
     }
     pub fn generate(&mut self) {
-        let terrain_size = 4;
+        let terrain_size = 6;
         let size = CHUNK_SIZE;
-        for x in 0..=terrain_size {
-            for y in 0..=terrain_size {
-                for z in 0..=terrain_size {
+        for x in 0..terrain_size {
+            for y in 0..terrain_size {
+                for z in 0..terrain_size {
                     let mut chunk = Chunk::new(size, Vector3::new(x * size, y * size, z * size));
                     chunk.generate(self.seed);
                     self.chunks.push(chunk);
                 }
             }
         }
+
         self.update_all();
     }
 }
-#[derive(Clone)]
+
+#[derive(Clone, Debug)]
 //WARNING allocating neighbours to every chunks causes out of memory. Store neighbours as indexes into global/parent array ?
 pub struct Chunk {
     size: i32,
@@ -94,21 +96,21 @@ impl Chunk {
         let d = 0.1;
         let x_offset = (5000.0);
         let z_offset = (5000.0);
-        for x in 0..=self.size {
-            for y in 0..=self.size {
-                for z in 0..=self.size {
+        for x in 0..self.size {
+            for y in 0..self.size {
+                for z in 0..self.size {
+                    let c_pos = Vector3::new(x, y, z) + self.pos;
+
                     if (y as f32 + self.pos.y as f32)
                         <= (self.size as f32
                             * perlin_noise_2d(
                                 &mut rng,
-                                ((x as f32 + self.pos.x as f32) * 0.008) - x_offset,
-                                ((z as f32 + self.pos.z as f32) * 0.008) - z_offset,
+                                ((x as f32 + self.pos.x as f32) * 0.005) - x_offset,
+                                ((z as f32 + self.pos.z as f32) * 0.005) - z_offset,
                                 seed,
                             )
-                            * 8.0)
+                            * 4.0)
                     {
-                        let c_pos = Vector3::new(x, y, z) + self.pos;
-
                         let pos = c_pos.cast().unwrap()
                             + Vector3::new(
                                 fastrand::f32() * fastrand::f32() - (fastrand::f32() * 0.5),
@@ -119,6 +121,10 @@ impl Chunk {
                         let voxel = Voxel::new(Some(pos), c_pos, None, 1);
 
                         self.voxels.push(voxel);
+                    } else { //TODO add full voxelspace
+                        // let voxel = Voxel::new(None, c_pos, None, 0);
+
+                        // self.voxels.push(voxel);
                     }
                 }
             }
@@ -133,60 +139,18 @@ impl Chunk {
     ) {
         let mut surface = vec![];
 
-        let voxels = &self.voxels;
-
-        for i in 0..voxels.len() {
-            let current_voxel = &voxels[i];
-            let mut neighbours = vec![];
-            for neighbour in neighbours_base {
-                let val = &(current_voxel.voxel_pos + neighbour);
-                if voxels
-                    .binary_search_by(|s| {
-                        s.voxel_pos
-                            .x
-                            .cmp(&val.x)
-                            .then(s.voxel_pos.y.cmp(&val.y).then(s.voxel_pos.z.cmp(&val.z)))
-                    })
-                    .is_ok()
-                {
-                    neighbours.push(neighbour);
-                }
-            }
-
-            if neighbours.len() < neighbours_base.len() {
-                let normal = -neighbours
-                    .iter()
-                    .fold(Vector3::zero(), |acc, &s| {
-                        Vector3::new(acc.x as f32, acc.y as f32, acc.z as f32)
-                            + Vector3::new(s.x as f32, s.y as f32, s.z as f32)
-                    })
-                    .normalize();
-                surface.push(current_voxel.update_normal(normal));
-            }
-        }
-
-        let mut culled_voxels: Vec<_> = vec![];
-        let mut extension_voxels: Vec<_> = vec![];
-
-        for neighbouring_chunk in &neighbours {
+        for voxel in &self.voxels {
+            let mut found_neighbours = vec![];
             for voxel_base in neighbours_base {
-                for voxel in &self.voxels {
-                    if voxel.voxel_pos.x as i32 % self.size as i32 == 0
-                        || voxel.voxel_pos.y as i32 % self.size as i32 == 0
-                        || voxel.voxel_pos.z as i32 % self.size as i32 == 0
-                    {
-                        // println!("{:?}", pos);
-                        let seek_voxel = voxel.voxel_pos + voxel_base;
+                let seek_voxel = voxel.voxel_pos + voxel_base;
+                let to_local = voxel.voxel_pos - self.pos;
 
+                if to_local.x % (self.size as i32 - 1) == 0
+                    || to_local.y % (self.size as i32 - 1) == 0
+                    || to_local.z % (self.size as i32 - 1) == 0
+                {
+                    for neighbouring_chunk in &neighbours {
                         let adjacent_voxel = neighbouring_chunk.voxels.binary_search_by(|s| {
-                            s.voxel_pos.x.cmp(&seek_voxel.x).then(
-                                s.voxel_pos
-                                    .y
-                                    .cmp(&seek_voxel.y)
-                                    .then(s.voxel_pos.z.cmp(&seek_voxel.z)),
-                            )
-                        });
-                        let neighbour_voxel = self.voxels.binary_search_by(|s| {
                             s.voxel_pos.x.cmp(&seek_voxel.x).then(
                                 s.voxel_pos
                                     .y
@@ -196,19 +160,35 @@ impl Chunk {
                         });
 
                         if adjacent_voxel.is_ok() && adjacent_voxel.ok().is_some() {
-                            extension_voxels.push(
-                                neighbouring_chunk.voxels[adjacent_voxel.ok().unwrap()].clone(),
-                            );
-                            culled_voxels.push(voxel.voxel_pos);
+                            found_neighbours.push(voxel_base);
                         }
                     }
                 }
+
+                let neighbour_voxel = self.voxels.binary_search_by(|s| {
+                    s.voxel_pos.x.cmp(&seek_voxel.x).then(
+                        s.voxel_pos
+                            .y
+                            .cmp(&seek_voxel.y)
+                            .then(s.voxel_pos.z.cmp(&seek_voxel.z)),
+                    )
+                });
+                if neighbour_voxel.is_ok() && neighbour_voxel.ok().is_some() {
+                    found_neighbours.push(voxel_base);
+                }
+            }
+
+            if found_neighbours.len() < neighbours_base.len() {
+                let normal = -found_neighbours
+                    .iter()
+                    .fold(Vector3::zero(), |acc, &s| {
+                        Vector3::new(acc.x as f32, acc.y as f32, acc.z as f32)
+                            + Vector3::new(s.x as f32, s.y as f32, s.z as f32)
+                    })
+                    .normalize();
+                surface.push(voxel.update_normal(normal));
             }
         }
-
-        surface.retain(|s| !culled_voxels.contains(&s.voxel_pos));
-
-        // surface.extend(extension_voxels);
 
         let mut surface_map: HashMap<Vector3<i32>, _> = HashMap::new();
 
@@ -370,6 +350,35 @@ pub fn get_base_neighbour_offsets() -> Vec<Vector3<i32>> {
         Vector3::new(-1, 0, -1),
     ];
     neighbours_base
+    //
+    // vec![
+    //     Vector3::new(1, 0, 0),
+    //     Vector3::new(-1, 0, 0),
+    //     Vector3::new(0, 1, 0),
+    //     Vector3::new(0, -1, 0),
+    //     Vector3::new(0, 0, 1),
+    //     Vector3::new(0, 0, -1),
+    //     Vector3::new(1, 1, 0),
+    //     Vector3::new(1, -1, 0),
+    //     Vector3::new(-1, 1, 0),
+    //     Vector3::new(-1, -1, 0),
+    //     Vector3::new(1, 0, 1),
+    //     Vector3::new(1, 0, -1),
+    //     Vector3::new(-1, 0, 1),
+    //     Vector3::new(-1, 0, -1),
+    //     Vector3::new(0, 1, 1),
+    //     Vector3::new(0, 1, -1),
+    //     Vector3::new(0, -1, 1),
+    //     Vector3::new(0, -1, -1),
+    //     Vector3::new(1, 1, 1),
+    //     Vector3::new(1, 1, -1),
+    //     Vector3::new(1, -1, 1),
+    //     Vector3::new(1, -1, -1),
+    //     Vector3::new(-1, 1, 1),
+    //     Vector3::new(-1, 1, -1),
+    //     Vector3::new(-1, -1, 1),
+    //     Vector3::new(-1, -1, -1),
+    // ]
 }
 
 pub fn get_quad_layout_offsets() -> Vec<Vec<Vector3<i32>>> {
